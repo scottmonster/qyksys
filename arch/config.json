@@ -1,0 +1,95 @@
+{
+    "archinstall-language": "English",
+    "bootloader_config": {
+        "bootloader": "Limine",
+        "uki": false,
+        "removable": false
+    },
+    "hostname": "arch",
+    "kernels": [
+        "linux",
+        "linux-lts"
+    ],
+    "locale_config": {
+        "kb_layout": "us",
+        "sys_lang": "en_US",
+        "sys_enc": "UTF-8",
+        "console_font": "default8x16"
+    },
+    "timezone": "America/Chicago",
+    "ntp": true,
+    "mirror_config": {
+        "mirror_regions": {},
+        "custom_servers": [
+            {
+                "url": "https://stable-mirror.omarchy.org/$repo/os/$arch"
+            }
+        ],
+        "optional_repositories": [],
+        "custom_repositories": []
+    },
+    "network_config": {
+        "type": "nm"
+    },
+    "app_config": {
+        "audio_config": {
+            "audio": "pipewire"
+        },
+        "bluetooth_config": {
+            "enabled": true
+        },
+        "print_service_config": {
+            "enabled": true
+        },
+        "firewall_config": {
+            "firewall": "ufw"
+        },
+        "fonts_config": {
+            "fonts": [
+                "noto-fonts",
+                "noto-fonts-emoji",
+                "ttf-liberation",
+                "ttf-dejavu"
+            ]
+        }
+    },
+    "profile_config": {
+        "gfx_driver": "Nvidia (open kernel module for newer GPUs, Turing+)",
+        "greeter": "sddm",
+        "profile": {
+            "main": "Desktop",
+            "details": [
+                "Hyprland"
+            ],
+            "custom_settings": {
+                "Hyprland": {
+                    "seat_access": "systemd-logind"
+                }
+            }
+        }
+    },
+    "swap": {
+        "enabled": true,
+        "algorithm": "zstd"
+    },
+    "pacman_config": {
+        "color": true,
+        "parallel_downloads": 5
+    },
+    "packages": [
+        "base-devel",
+        "git",
+        "btrfs-progs",
+        "efibootmgr",
+        "noctalia",
+        "mesa",
+        "vulkan-intel",
+        "intel-media-driver",
+        "libva-intel-driver",
+        "vpl-gpu-rt",
+        "libvpl",
+        "nvidia-prime"
+    ],
+    "services": [],
+    "custom_commands": []
+}

@@ -1,0 +1,96 @@
+# Vanilla Arch with Omarchy-style snapshots and rollback
+
+Omarchy's snapshot and recovery stack on plain Arch. It uses Omarchy's package mirror and repo, but none of Omarchy's desktop or config. This targets **archinstall 4.5**, the version in `extra` as of 2026-11. The config was checked against archinstall's 4.5 source.
+
+## What gets installed
+
+| Area | Setting | Set by |
+|---|---|---|
+| Disk | 4 GiB FAT32 ESP at `/boot`, Btrfs (zstd) `@ @home @log @pkg`, LUKS2 on root | `install.sh` → archinstall |
+| Boot | Limine; UKIs built by limine-entry-tool | archinstall + `post-install.sh` |
+| Kernels | `linux`, `linux-lts` | `config.json` |
+| CPU microcode | `intel-ucode` or `amd-ucode`, picked automatically from the CPU (skipped in VMs) | archinstall |
+| TRIM | Btrfs discards automatically on SSDs; `allow-discards` lets that through LUKS (no `fstrim.timer`) | `post-install.sh` |
+| GPU | `nvidia-open-dkms` (Turing+) + Intel Mesa/Vulkan/VA-API + `nvidia-prime` | `config.json` |
+| Desktop | Hyprland (systemd-logind seat), Noctalia, SDDM | `config.json` |
+| Locale | `en_US.UTF-8`, `us` keyboard, `America/Chicago`, NTP | `config.json` |
+| Mirrors | Omarchy stable mirror only: a delayed snapshot of the official repos, with Arch-signed packages | `config.json` + `post-install.sh` |
+| Extra repo | `[omarchy]`, added after the official repos, for prebuilt packages (browsers, …) | `post-install.sh` |
+| Services | NetworkManager, PipeWire, Bluetooth, CUPS, ufw (enabled) | `config.json` |
+| Fonts | noto-fonts, noto-fonts-emoji, ttf-liberation, ttf-dejavu | `config.json` |
+| pacman | `Color`, 5 parallel downloads | `config.json` |
+| Snapshots | Snapper on `/` only, no timeline, number cleanup (10 + 5 important) | `post-install.sh` |
+| Snapshot on update | `snap-pac` (pre/post on every pacman transaction) | `post-install.sh` |
+| Bootable snapshots | `limine-mkinitcpio-hook`, `limine-snapper-sync`, `btrfs-overlayfs` hook | `post-install.sh` (from `[omarchy]`) |
+| Kernel safety | `kernel-modules-hook` | `post-install.sh` |
+
+## Files
+
+- `config.json`: the archinstall config. Edit the hostname and anything else here.
+- `install.sh`: runs on the ISO. It adds the disk layout for the disk you pick and embeds `post-install.sh` as an archinstall `custom_commands` entry, then starts archinstall.
+- `post-install.sh`: runs inside the new system (archinstall runs it via arch-chroot) and sets up the snapshot and Limine stack. You can also re-run it later with `sudo bash /root/qyksys-post-install.sh`.
+
+## Check the config without installing
+
+```sh
+sudo pacman -S archinstall                    # once, on any Arch machine
+sudo ./install.sh --dry-run /dev/nvme0n1      # parses + validates, then stops
+```
+
+`--dry-run` loads the config, opens the menu so you can inspect each section, and runs archinstall's bootloader and layout checks. It returns before any disk is touched. The disk you pass only has to exist.
+
+## Install
+
+Boot the Arch ISO in **UEFI** mode and get online (`iwctl` for Wi-Fi). Copy these files over, then run:
+
+```sh
+./install.sh /dev/nvme0n1          # LUKS on by default; asks for the passphrase
+./install.sh --no-encrypt /dev/vda
+```
+
+archinstall's menu opens with everything filled in. Set the root password and your user, then choose **Install**. Before rebooting, check that `/mnt/var/log/qyksys-post-install.log` ends with `==> Done`.
+
+If the post-install step fails before the boot config is switched over, archinstall's own Limine entries stay in place, so the system still boots. Fix the problem and re-run the script.
+
+## Omarchy's mirror and repo, without Omarchy
+
+This uses two pieces of Omarchy's package setup and nothing else. None of Omarchy's desktop, configs or `omarchy` packages get installed.
+
+**Mirror: `stable-mirror.omarchy.org`.** This is the only Arch mirror, used for the install itself (`custom_servers` in `config.json`) and afterwards (`post-install.sh` writes `/etc/pacman.d/mirrorlist`).
+- It's a snapshot of `core`, `extra` and `multilib` that runs about a month behind Arch. On 2026-11-23 it was serving the 2026-10-21 snapshot.
+- The packages are Arch's own and are checked against Arch's keys. So the mirror controls *when* you get updates, but it can't change *what* you get.
+- The original mirrorlist is saved as `/etc/pacman.d/mirrorlist.qyksys-orig`. To go back to current Arch, set `USE_OMARCHY_MIRROR=no`, or restore that file and run `pacman -Syyu`.
+- Current Arch mirrors aren't added as a fallback on purpose. Mixing them in would defeat the delay.
+
+**Repo: `[omarchy]` at `pkgs.omarchy.org/stable`.** This is Omarchy's own build of about 280 packages, signed with Omarchy's key `40DFB630…`. It's added at the *end* of `pacman.conf`, so where a name exists in both, Arch's package wins (today that's `ghostty*`, `quickshell` and `yt-dlp`). It's kept enabled, so its packages update with `pacman -Syu`.
+- It provides the two Limine helpers prebuilt, so nothing gets compiled during install.
+- It also provides prebuilt copies of things you'd otherwise build from AUR, such as `brave-origin-bin` and `google-chrome`. Install them with `pacman -S`, or list them in `OMARCHY_EXTRA_PACKAGES` in `post-install.sh`. Nothing from it is installed unless you ask. Omarchy's kernels (`linux-omarchy*`) aren't used; the kernels are Arch's `linux` and `linux-lts`.
+- Its versions lag the AUR. On 2026-11-23 the Limine helpers were 1.40.0 / 1.32.1, against 1.41.0 / 1.33.0 on AUR.
+
+**Other sources for the Limine helpers** (`PACKAGE_SOURCE` in `post-install.sh`):
+
+| `PACKAGE_SOURCE` | What happens | Updates |
+|---|---|---|
+| `omarchy` (default) | Installs both from `[omarchy]` | `pacman -Syu` |
+| `chaotic-once` | Enables Chaotic-AUR, installs both, then removes the repo and its keys again | `sudo qyk-limine-helpers update` |
+| `chaotic` | Same, but `[chaotic-aur]` stays enabled | `pacman -Syu` |
+| `aur` | Builds both from source (GraalVM ~350 MB + gradle + JDK, removed afterwards) | Rebuild yourself |
+
+## Day to day
+
+- `sudo pacman -Syu` takes a pre/post snapshot pair. Only the **pre** snapshot is added to the boot menu.
+- `snapper list` and `limine-snapper-list` show your snapshots. After editing `/etc/default/limine`, run `sudo limine-update`.
+
+## Rolling back
+
+1. Reboot. In Limine, open **Snapshots** and pick the one from before the bad update.
+2. The snapshot boots read-only, with an overlay on top. Check that things work.
+3. Run `sudo limine-snapper-restore`, then reboot.
+
+## Notes
+
+- **Why archinstall's UKI option is off:** archinstall's UKI setting rewrites the mkinitcpio presets to build `EFI/Linux/arch-*.efi`, while limine-entry-tool builds its own UKIs. Having both on would put two sets on the ESP. So UKIs come from limine-entry-tool (`ENABLE_UKI=yes` in `/etc/default/limine`).
+- **ESP size:** two kernels, NVIDIA modules, UKIs and per-snapshot kernel copies fill 4 GiB fast. `limine-snapper-sync` drops the oldest snapshot entries once the ESP is 85% full. Use `--esp-size 8` if you want more bootable snapshots.
+- **Two kernels → DKMS:** because `linux-lts` is selected, archinstall uses `nvidia-open-dkms` plus headers rather than the prebuilt `nvidia-open`.
+- **Leftover archinstall files:** archinstall's Limine binary in `EFI/arch-limine/` and its NVRAM entry stay in place. Its config file is removed, so both boot entries read the same `/boot/limine.conf`.
+- Test the whole flow (install, update, boot a snapshot, restore) in a UEFI VM first.
