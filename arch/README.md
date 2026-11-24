@@ -27,7 +27,7 @@ Omarchy's snapshot and recovery stack on plain Arch. It uses Omarchy's package m
 ## Files
 
 - `config.json`: the archinstall config. Edit the hostname and anything else here.
-- `install.sh`: runs on the ISO. It adds the disk layout for the disk you pick and embeds `post-install.sh` as an archinstall `custom_commands` entry, then starts archinstall.
+- `install.sh`: runs on the ISO. If `config.json` and `post-install.sh` aren't next to it, it downloads them from GitHub. It adds the disk layout for the disk you pick and embeds `post-install.sh` as an archinstall `custom_commands` entry, then starts archinstall.
 - `post-install.sh`: runs inside the new system (archinstall runs it via arch-chroot) and sets up the snapshot and Limine stack. You can also re-run it later with `sudo bash /root/qyksys-post-install.sh`.
 
 ## Check the config without installing
@@ -41,14 +41,23 @@ sudo ./install.sh --dry-run /dev/nvme0n1      # parses + validates, then stops
 
 ## Install
 
-Boot the Arch ISO in **UEFI** mode and get online (`iwctl` for Wi-Fi). Copy these files over, then run:
+Boot the Arch ISO in **UEFI** mode, get online (`iwctl` for Wi-Fi), then run:
 
 ```sh
-./install.sh /dev/nvme0n1          # LUKS on by default; asks for the passphrase
-./install.sh --no-encrypt /dev/vda
+bash <(curl -fsSL https://raw.githubusercontent.com/scottmonster/qyksys/master/arch/install.sh)
 ```
 
-archinstall's menu opens with everything filled in. Set the root password and your user, then choose **Install**. Before rebooting, check that `/mnt/var/log/qyksys-post-install.log` ends with `==> Done`.
+The script then:
+
+1. Downloads `config.json` and `post-install.sh` to `/root/qyksys-arch/`.
+2. Updates archinstall on the live system if the ISO's copy is older than 4.5.
+3. Asks which disk to use (or takes the only one), then asks you to type its path again to confirm.
+4. Asks for the LUKS passphrase.
+5. Opens archinstall's menu with everything filled in. Set the root password and your user, then choose **Install**.
+
+Options go after the command, for example `bash <(curl -fsSL …/install.sh) --no-encrypt /dev/vda`. To change the hostname or anything else, edit `/root/qyksys-arch/config.json` and run `/root/qyksys-arch/install.sh`. From a checkout of this repo, `./install.sh [options] [/dev/DISK]` uses the local files instead. To install from another branch or a fork, set `QYKSYS_RAW` to the raw URL of its `arch/` directory.
+
+Before rebooting, check that `/mnt/var/log/qyksys-post-install.log` ends with `==> Done`.
 
 If the post-install step fails before the boot config is switched over, archinstall's own Limine entries stay in place, so the system still boots. Fix the problem and re-run the script.
 
