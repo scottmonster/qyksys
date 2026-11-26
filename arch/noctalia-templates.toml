@@ -1,0 +1,13 @@
+# Managed by qyksys post-install.sh: Noctalia theme templates.
+# Built-in templates colour GTK apps; the qyksys template writes the Hyprland
+# border colours (~/.config/hypr/colors.lua) and reloads Hyprland. The built-in
+# "hyprland" template is left off: it rewrites hyprland.lua with single-colour
+# borders.
+[theme.templates]
+enable_builtin_templates = true
+builtin_ids = ["gtk3", "gtk4"]
+
+[theme.templates.user.qyksys-hyprland]
+input_path = "/usr/local/share/qyksys/noctalia/hyprland-colors.lua"
+output_path = "~/.config/hypr/colors.lua"
+post_hook = "hyprctl reload"

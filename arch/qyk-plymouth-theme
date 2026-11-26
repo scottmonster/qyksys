@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# qyk-plymouth-theme: install, preview and switch Plymouth boot themes.
+#
+#   qyk-plymouth-theme list               installed themes (* = current)
+#   qyk-plymouth-theme available          themes in the adi1090x collection
+#   qyk-plymouth-theme install NAME...    download themes from the collection
+#   qyk-plymouth-theme preview [NAME] [SECONDS]
+#                                         show a theme now, without rebooting
+#   qyk-plymouth-theme set NAME           use it at boot (rebuilds boot images)
+#   qyk-plymouth-theme remove NAME...
+#
+# To browse every theme animated in your browser, run qyk-plymouth-gallery.
+#
+# Themes: qyksys's own Arch-logo themes (the built copies committed in the
+# qyksys repo, arch/plymouth-gallery/arch/; see `available`), and the 80 themes in
+# https://github.com/adi1090x/plymouth-themes (GPL-3.0); only the ones you
+# install are downloaded.
+#
+# Preview switches to a spare console (tty8), runs the splash there for
+# SECONDS (default 6), then shows the passphrase prompt: type anything and
+# press Enter to come back (Esc toggles the text log, as at boot).
+# Ctrl+Alt+F1 also gets you back.
+set -euo pipefail
+
+REPO=https://github.com/adi1090x/plymouth-themes.git
+# qyksys's own Arch-logo themes: copied from the repo, where they're committed
+# already built. Only ones missing there (not pushed yet) are generated here.
+QYKSYS_REPO=${QYKSYS_REPO:-https://github.com/scottmonster/qyksys.git}
+QYKSYS_THEMES_PATH=arch/plymouth-gallery/arch
+ARCH_GEN=/usr/local/share/qyksys/plymouth/make-arch-plymouth-themes.py
+# Names it can generate (built-in ones plus plymouth-themes/*.py next to it).
+arch_themes() { [[ -f $ARCH_GEN ]] && python3 "$ARCH_GEN" --list; }
+THEMES=/usr/share/plymouth/themes
+PREVIEW_VT=8
+
+die() { echo "error: $*" >&2; exit 1; }
+need_root() { [[ $EUID -eq 0 ]] || die "run with sudo"; }
+
+# Shallow clone without file contents: trees only (a few hundred KB).
+# install then checks out just the requested theme folders.
+clone_index() {
+  local dir=$1
+  git clone -q --depth 1 --filter=blob:none --sparse "$REPO" "$dir"
+}
+
+available_in() {
+  git -C "$1" ls-tree -d --name-only HEAD -- pack_1/ pack_2/ pack_3/ pack_4/ | sed 's|.*/||' | sort
+}
+
+cmd_list() {
+  local current
+  current=$(plymouth-set-default-theme)
+  for d in "$THEMES"/*/; do
+    local n
+    n=$(basename "$d")
+    [[ -f $d/$n.plymouth ]] || continue
+    [[ $n == "$current" ]] && echo "* $n" || echo "  $n"
+  done
+}
+
+cmd_available() {
+  local tmp
+  echo "qyksys (Arch logo):"
+  arch_themes | column
+  echo
+  echo "adi1090x collection:"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  clone_index "$tmp/repo"
+  available_in "$tmp/repo" | column
+}
+
+cmd_install() {
+  need_root
+  (($#)) || die "name at least one theme (see: $0 available)"
+  # Arch-logo themes: generate them here.
+  local arch=() rest=() name known
+  known=" $(arch_themes | tr '\n' ' ') "
+  for name in "$@"; do
+    if [[ $known == *" $name "* ]]; then arch+=("$name"); else rest+=("$name"); fi
+  done
+  if ((${#arch[@]})); then
+    install_arch "${arch[@]}"
+  fi
+  ((${#rest[@]})) || return 0
+  set -- "${rest[@]}"
+  local tmp path
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  clone_index "$tmp/repo"
+  local paths=()
+  for name in "$@"; do
+    path=$(git -C "$tmp/repo" ls-tree -d --name-only HEAD -- pack_1/ pack_2/ pack_3/ pack_4/ | grep -x "pack_[0-9]/$name") ||
+      die "no theme '$name' in the collection (see: $0 available)"
+    paths+=("$path")
+  done
+  git -C "$tmp/repo" sparse-checkout set --no-cone "${paths[@]/#//}" >/dev/null
+  for path in "${paths[@]}"; do
+    name=${path#*/}
+    rm -rf "${THEMES:?}/$name"
+    cp -r "$tmp/repo/$path" "$THEMES/$name"
+    echo "installed $name ($(du -sh "$THEMES/$name" | cut -f1))"
+  done
+}
+
+# Copy the built Arch-logo themes from the qyksys repo (downloads only those
+# folders); generate any the repo doesn't have.
+install_arch() {
+  local tmp name gen=()
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  if git clone -q --depth 1 --filter=blob:none --sparse "$QYKSYS_REPO" "$tmp/repo" 2>/dev/null; then
+    local have=() paths=()
+    for name in "$@"; do
+      if [[ -n $(git -C "$tmp/repo" ls-tree --name-only HEAD -- "$QYKSYS_THEMES_PATH/$name/$name.plymouth") ]]; then
+        have+=("$name"); paths+=("/$QYKSYS_THEMES_PATH/$name/")
+      else
+        gen+=("$name")
+      fi
+    done
+    if ((${#have[@]})); then
+      git -C "$tmp/repo" sparse-checkout set --no-cone "${paths[@]}" >/dev/null
+      for name in "${have[@]}"; do
+        rm -rf "${THEMES:?}/$name"
+        cp -r "$tmp/repo/$QYKSYS_THEMES_PATH/$name" "$THEMES/$name"
+        echo "installed $name ($(du -sh "$THEMES/$name" | cut -f1))"
+      done
+    fi
+  else
+    echo "could not reach $QYKSYS_REPO; generating instead" >&2
+    gen=("$@")
+  fi
+  ((${#gen[@]})) || return 0
+  [[ -f $ARCH_GEN ]] || die "$ARCH_GEN is missing"
+  python3 "$ARCH_GEN" "$THEMES" "${gen[@]}"
+}
+
+cmd_remove() {
+  need_root
+  local current
+  current=$(plymouth-set-default-theme)
+  for name in "$@"; do
+    [[ $name == "$current" ]] && die "$name is the current boot theme; set another first"
+    [[ -f $THEMES/$name/$name.plymouth ]] || die "$name is not installed"
+    rm -rf "${THEMES:?}/$name"
+    echo "removed $name"
+  done
+}
+
+cmd_preview() {
+  need_root
+  local name=${1:-$(plymouth-set-default-theme)} secs=${2:-6}
+  [[ -f $THEMES/$name/$name.plymouth ]] || die "$name is not installed (see: $0 list)"
+  plymouth --ping 2>/dev/null && die "plymouthd is already running"
+  # Global: restore runs from the EXIT trap, after this function has returned.
+  PREVIEW_BACK=$(sed 's/^tty//' /sys/class/tty/tty0/active)
+
+  restore() {
+    pkill -f 'plymouth ask-for-password' 2>/dev/null || true
+    plymouth quit 2>/dev/null || true
+    sleep 0.5
+    pkill -x plymouthd 2>/dev/null || true
+    chvt "$PREVIEW_BACK"
+  }
+  trap restore EXIT INT TERM
+
+  chvt "$PREVIEW_VT"
+  # Fake boot options so plymouthd shows the chosen theme on this console.
+  plymouthd --tty="/dev/tty$PREVIEW_VT" --no-boot-log \
+    --kernel-command-line="quiet splash plymouth.splash=$name" </dev/null >/dev/null 2>&1
+  plymouth show-splash
+  for ((i = 0; i < secs * 4; i++)); do
+    plymouth update --status="preview $i" 2>/dev/null || true
+    sleep 0.25
+  done
+  # Same prompt as at boot; Enter ends the preview.
+  plymouth ask-for-password --prompt="Enter passphrase to unlock" >/dev/null 2>&1 || true
+}
+
+cmd_set() {
+  need_root
+  local name=${1:?name a theme}
+  [[ -f $THEMES/$name/$name.plymouth ]] || die "$name is not installed (see: $0 list)"
+  plymouth-set-default-theme "$name"
+  echo "Boot theme: $name. Rebuilding boot images..."
+  if command -v limine-update >/dev/null; then limine-update >/dev/null; else mkinitcpio -P >/dev/null; fi
+  echo "Done; it shows from the next boot."
+}
+
+case ${1:-} in
+  list) cmd_list ;;
+  available) cmd_available ;;
+  install) shift; cmd_install "$@" ;;
+  remove) shift; cmd_remove "$@" ;;
+  preview) shift; cmd_preview "$@" ;;
+  set) shift; cmd_set "$@" ;;
+  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

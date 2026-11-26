@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""qyk-plymouth-gallery: browse Plymouth boot themes in a local web page.
+
+    qyk-plymouth-gallery [--no-collection] [--regen] [--no-open] [--out DIR]
+
+Builds a gallery of every theme, animated at boot speed, and opens it in
+your browser straight from disk (file://). It needs no network except to
+fetch the adi1090x collection once.
+
+Themes shown:
+  - qyksys's Arch-logo themes, generated into the gallery folder (needs
+    rsvg-convert). Ones already generated are reused; --regen redoes them.
+  - the 80 themes from github.com/adi1090x/plymouth-themes, downloaded
+    once (about 540 MB) unless --no-collection is given.
+  - animated themes installed in /usr/share/plymouth/themes.
+
+Folder: plymouth-gallery/ next to this script when run from the repo
+(arch/ is committed, collection/ is gitignored), otherwise
+~/.cache/qyksys/plymouth-gallery. Click a theme to step
+through them with the arrow keys. Stars build a `qyk-plymouth-theme install`
+command; check a theme for real with `sudo qyk-plymouth-theme preview NAME`.
+"""
+import argparse
+import importlib.util
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import webbrowser
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SHARE = Path("/usr/local/share/qyksys/plymouth")
+COLLECTION = "https://github.com/adi1090x/plymouth-themes.git"
+SYSTEM_THEMES = Path("/usr/share/plymouth/themes")
+
+
+def find(name):
+    for d in (HERE, SHARE):
+        if (d / name).exists():
+            return d / name
+    sys.exit(f"cannot find {name} next to {HERE} or in {SHARE}")
+
+
+def png_size(path):
+    with open(path, "rb") as fh:
+        head = fh.read(24)
+    return struct.unpack(">II", head[16:24])
+
+
+def frame_count(d):
+    n = 0
+    while (d / f"progress-{n}.png").exists():
+        n += 1
+    return n
+
+
+def theme_info(d, pack):
+    """Metadata for a frame-animation theme, or None if it isn't one."""
+    count = frame_count(d)
+    if count < 2:
+        return None
+    div = 2.0
+    for script in d.glob("*.script"):
+        m = re.search(r"Math\.Int\(\s*progress\s*/\s*([0-9.]+)\s*\)", script.read_text(errors="replace"))
+        if m:
+            div = float(m.group(1))
+            break
+    w, h = png_size(d / "progress-0.png")
+    return {"name": d.name, "pack": pack, "w": w, "h": h, "frames": count,
+            "ms": round(20 * div), "dir": None}
+
+
+def load_generator():
+    spec = importlib.util.spec_from_file_location("qyk_gen", find("make-arch-plymouth-themes.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    builtin = list(gen.THEMES)
+    gen.load_theme_modules()
+    added = [n for n in gen.THEMES if n not in builtin]
+    return gen, builtin, added
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    in_repo = (HERE / "make-arch-plymouth-themes.py").exists()
+    ap.add_argument("--out", type=Path,
+                    default=HERE / "plymouth-gallery" if in_repo else
+                    Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qyksys/plymouth-gallery")
+    ap.add_argument("--no-collection", action="store_true", help="skip the adi1090x download")
+    ap.add_argument("--regen", action="store_true", help="regenerate the Arch-logo themes")
+    ap.add_argument("--no-open", action="store_true", help="build only; print the path")
+    a = ap.parse_args()
+    out = a.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    themes = []
+
+    # 1. qyksys Arch-logo themes.
+    if shutil.which("rsvg-convert"):
+        gen, builtin, added = load_generator()
+        arch = out / "arch"
+        for pack, names in (("new-arch", added), ("arch", builtin)):
+            for n in names:
+                d = arch / n
+                if a.regen or frame_count(d) != gen.THEMES[n][1]:
+                    shutil.rmtree(d, ignore_errors=True)
+                    print(f"generating {n} ...", flush=True)
+                    gen.render(str(arch), n)
+                info = theme_info(d, pack)
+                if info:
+                    info["dir"] = f"arch/{n}"
+                    themes.append(info)
+    else:
+        print("rsvg-convert not found (pacman -S librsvg): skipping the Arch-logo themes", file=sys.stderr)
+
+    # 2. adi1090x collection.
+    coll = out / "collection"
+    if not a.no_collection and not (coll / "pack_1").is_dir():
+        print("downloading the adi1090x collection (about 540 MB, once) ...", flush=True)
+        shutil.rmtree(coll, ignore_errors=True)
+        r = subprocess.run(["git", "clone", "-q", "--depth", "1", COLLECTION, str(coll)])
+        if r.returncode:
+            print("download failed; continuing without the collection", file=sys.stderr)
+    if not a.no_collection and coll.is_dir():
+        for p in sorted(coll.glob("pack_*")):
+            for d in sorted(p.iterdir()):
+                info = theme_info(d, p.name.replace("_", "-")) if d.is_dir() else None
+                if info:
+                    info["dir"] = f"collection/{p.name}/{d.name}"
+                    themes.append(info)
+
+    # 3. Anything else installed on this machine.
+    seen = {t["name"] for t in themes}
+    if SYSTEM_THEMES.is_dir():
+        for d in sorted(SYSTEM_THEMES.iterdir()):
+            if d.name in seen or not d.is_dir():
+                continue
+            info = theme_info(d, "installed")
+            if info:
+                info["dir"] = d.as_uri()
+                themes.append(info)
+
+    if not themes:
+        sys.exit("no themes found")
+    page = find("plymouth-gallery.html").read_text()
+    (out / "index.html").write_text(page.replace("__THEMES__", json.dumps(themes)))
+    index = out / "index.html"
+    print(f"{len(themes)} themes: {index}")
+    if not a.no_open:
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.Popen([opener, index.as_uri()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            webbrowser.open(index.as_uri())
+
+
+if __name__ == "__main__":
+    main()

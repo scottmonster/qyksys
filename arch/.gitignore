@@ -1,0 +1,4 @@
+vm-logs/
+last-generated-config.json
+__pycache__/
+plymouth-gallery/collection/

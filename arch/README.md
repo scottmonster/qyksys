@@ -12,7 +12,14 @@ Omarchy's snapshot and recovery stack on plain Arch. It uses Omarchy's package m
 | CPU microcode | `intel-ucode` or `amd-ucode`, picked automatically from the CPU (skipped in VMs) | archinstall |
 | TRIM | Btrfs discards automatically on SSDs; `allow-discards` lets that through LUKS (no `fstrim.timer`) | `post-install.sh` |
 | GPU | `nvidia-open-dkms` (Turing+) + Intel Mesa/Vulkan/VA-API + `nvidia-prime` | `config.json` |
-| Desktop | Hyprland (systemd-logind seat), Noctalia, SDDM | `config.json` |
+| Desktop | Hyprland (systemd-logind seat, via uwsm), Noctalia (autostarted via `/etc/xdg/autostart`) | `config.json` + `post-install.sh` |
+| Hyprland config | Scrolling layout; Noctalia for launcher/menus/OSD; per-monitor workspaces (SUPER+1-0 switches all monitors); two-tone gradient borders in the Noctalia theme's colours; shared defaults + per-user overrides | `hypr-defaults.lua` + `post-install.sh` |
+| Theming | Noctalia templates for GTK 3/4 and Hyprland borders (`noctalia-templates.toml`, `noctalia-hyprland-colors.lua`) | `post-install.sh` |
+| Apps | Brave Origin (SUPER+SHIFT+B), Google Chrome, Thorium (AUR build, AVX2 CPUs), Zed, LocalSend, mpv, imv, Ghostty, Nautilus | `config.json` + `post-install.sh` |
+| Desktop basics | xdg-desktop-portal-gtk, gnome-keyring (unlocked at login), wl-clipboard, brightnessctl, pamixer, gvfs, udiskie automount, power-profiles-daemon, sof-firmware, bolt, ddcutil | `config.json` + `post-install.sh` |
+| Fonts | Fira Code Nerd Font (default monospace, Ghostty), Noto (incl. CJK), Font Awesome, Yaru icons | `config.json` + `post-install.sh` |
+| CLI | bat eza fd fzf ripgrep zoxide starship btop fastfetch lazygit jq tmux tldr neovim mise yay plocate; starship/zoxide/mise set up in `/etc/bash.bashrc` | `config.json` + `post-install.sh` |
+| Login screen | greetd + `noctalia-greeter`, one "Hyprland" session (uwsm, started quietly by `qyk-hyprland-session`; stock session entries skipped via `NoExtract`) | `config.json` + `post-install.sh` |
 | Locale | `en_US.UTF-8`, `us` keyboard, `America/Chicago`, NTP | `config.json` |
 | Mirrors | Omarchy stable mirror only: a delayed snapshot of the official repos, with Arch-signed packages | `config.json` + `post-install.sh` |
 | Extra repo | `[omarchy]`, added after the official repos, for prebuilt packages (browsers, …) | `post-install.sh` |
@@ -22,13 +29,17 @@ Omarchy's snapshot and recovery stack on plain Arch. It uses Omarchy's package m
 | Snapshots | Snapper on `/` only, no timeline, number cleanup (10 + 5 important) | `post-install.sh` |
 | Snapshot on update | `snap-pac` (pre/post on every pacman transaction) | `post-install.sh` |
 | Bootable snapshots | `limine-mkinitcpio-hook`, `limine-snapper-sync`, `btrfs-overlayfs` hook | `post-install.sh` (from `[omarchy]`) |
+| Boot splash | Plymouth with a minimal `qyksys` theme; draws the LUKS passphrase prompt (`PLYMOUTH=no` to skip) | `post-install.sh` |
 | Kernel safety | `kernel-modules-hook` | `post-install.sh` |
 
 ## Files
 
 - `config.json`: the archinstall config. Edit the hostname and anything else here.
-- `install.sh`: runs on the ISO. If `config.json` and `post-install.sh` aren't next to it, it downloads them from GitHub. It adds the disk layout for the disk you pick and embeds `post-install.sh` as an archinstall `custom_commands` entry, then starts archinstall.
-- `post-install.sh`: runs inside the new system (archinstall runs it via arch-chroot) and sets up the snapshot and Limine stack. You can also re-run it later with `sudo bash /root/qyksys-post-install.sh`.
+- `install.sh`: runs on the ISO. If its other files aren't next to it, it downloads them from GitHub. It adds the disk layout for the disk you pick and embeds `post-install.sh` as an archinstall `custom_commands` entry, then starts archinstall.
+- `test-vm.sh`: a UEFI libvirt test VM that boots the Arch ISO (see [Testing in a VM](#testing-in-a-vm)).
+- `post-install.sh`: runs inside the new system (archinstall runs it via arch-chroot) and sets up the snapshot and Limine stack. install.sh copies it, with its data files, to `/root/qyksys/` on the new system; re-run it later with `sudo bash /root/qyksys/post-install.sh`.
+- `noctalia-templates.toml`, `noctalia-hyprland-colors.lua`: Noctalia theme templates (each user gets the `.toml` as `~/.config/noctalia/qyksys.toml`).
+- `hypr-defaults.lua`: the shared Hyprland config, installed to `/usr/local/share/qyksys/hypr/defaults.lua`. Each user's `~/.config/hypr/hyprland.lua` loads it and then adds their own settings.
 
 ## Check the config without installing
 
@@ -49,7 +60,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/scottmonster/qyksys/master/a
 
 The script then:
 
-1. Downloads `config.json` and `post-install.sh` to `/root/qyksys-arch/`.
+1. Downloads `config.json`, `post-install.sh` and `hypr-defaults.lua` to `/root/qyksys-arch/`.
 2. Updates archinstall on the live system if the ISO's copy is older than 4.5.
 3. Asks which disk to use (or takes the only one), then asks you to type its path again to confirm.
 4. Asks for the LUKS passphrase.
@@ -60,6 +71,27 @@ Options go after the command, for example `bash <(curl -fsSL …/install.sh) --n
 Before rebooting, check that `/mnt/var/log/qyksys-post-install.log` ends with `==> Done`.
 
 If the post-install step fails before the boot config is switched over, archinstall's own Limine entries stay in place, so the system still boots. Fix the problem and re-run the script.
+
+## Logs
+
+- `/root/qyksys-logs/` on the ISO: `install.log` (this script), plus copies of archinstall's logs and the post-install log, gathered when `install.sh` exits, even if it failed.
+- `/var/log/qyksys-post-install.log` on the new system (`/mnt/var/log/…` before rebooting).
+
+## Testing in a VM
+
+`test-vm.sh` manages a libvirt VM (`qyksys-arch-test`: UEFI, Secure Boot off, 8 GB RAM, 40 GB disk at `/dev/vda`):
+
+```sh
+./test-vm.sh reset          # fresh VM booting the newest ~/Downloads/archlinux-*.iso
+./test-vm.sh view           # open its screen
+./test-vm.sh serve          # serve this folder to the VM and type the install command into it
+./test-vm.sh type 'TEXT'    # type TEXT + Enter into the VM's console
+./test-vm.sh logs           # copy all install logs out of the VM to ./vm-logs/
+./test-vm.sh exec 'CMD'     # run a command in the VM
+./test-vm.sh delete
+```
+
+`serve` lets the VM install from your working copy, so you can test edits without pushing. It types `curl -s 192.168.122.1:8000/i | bash` into the VM for you (`--no-type` only prints it). `i` is a small wrapper that runs `install.sh` with `QYKSYS_RAW` pointing back at the server. `logs` and `exec` go through the QEMU guest agent: the ISO runs it, and `post-install.sh` installs it on the new system when it detects a VM.
 
 ## Omarchy's mirror and repo, without Omarchy
 
@@ -84,6 +116,26 @@ This uses two pieces of Omarchy's package setup and nothing else. None of Omarch
 | `chaotic-once` | Enables Chaotic-AUR, installs both, then removes the repo and its keys again | `sudo qyk-limine-helpers update` |
 | `chaotic` | Same, but `[chaotic-aur]` stays enabled | `pacman -Syu` |
 | `aur` | Builds both from source (GraalVM ~350 MB + gradle + JDK, removed afterwards) | Rebuild yourself |
+
+## Boot splash and passphrase prompt
+
+Plymouth draws the boot splash and the LUKS passphrase prompt. The default `qyksys` theme is text only: a dark background, a title, and the prompt with `*` for each character typed (`/usr/share/plymouth/themes/qyksys/`).
+
+Animated Arch-logo themes of our own are committed already built in `plymouth-gallery/arch/`. The install copies the one set as `PLYMOUTH_THEME`, and `sudo qyk-plymouth-theme install arch-...` copies others from the repo (`qyk-plymouth-theme available` lists them). Nothing is generated at install time unless a theme isn't in the repo yet. The strongest are in `plymouth-themes/`: `arch-h-lock` and `arch-h-gimbal` (film-style HUDs locking onto the logo), `arch-k-chevron` and `arch-k-compass` (choreographed bold strokes), `arch-o-relief` and `arch-o-contour` (op-art: a waveform mountain range and a topographic map of the logo), and `arch-w-monolith` and `arch-w-strata` (3D: an extruded slab orbiting over a grid floor, and stacked plates twisting into a spiral). Fifteen earlier ones (`arch-splash`, `arch-shards`, ...) are in `make-arch-plymouth-themes.py`, which generates them all; any `plymouth-themes/*.py` file with a `THEMES` dict is picked up automatically. To work on one, render it with a contact sheet: `python3 plymouth-themes/run.py plymouth-themes/hud.py /tmp/out`.
+
+To browse them all, open `plymouth-gallery/index.html` in a browser. The Arch-logo themes are committed in `plymouth-gallery/arch/`, so a fresh clone shows those. The 80 adi1090x themes go in `plymouth-gallery/collection/`, which is gitignored. Run `./qyk-plymouth-gallery` to download them (once, about 540 MB) and to regenerate the page after changing a theme (`--regen` re-renders the Arch-logo themes). On an installed system the same command builds the gallery in `~/.cache/qyksys/plymouth-gallery`.
+
+`qyk-plymouth-theme` manages themes, including the 80 animated ones in [adi1090x/plymouth-themes](https://github.com/adi1090x/plymouth-themes) (GPL-3.0). It downloads only the themes you pick:
+
+```sh
+qyk-plymouth-theme available             # names in the collection
+sudo qyk-plymouth-theme install circle   # download one or more
+sudo qyk-plymouth-theme preview circle   # show it now, no reboot
+sudo qyk-plymouth-theme set arch-h-lock  # use it at boot (rebuilds boot images)
+qyk-plymouth-theme list                  # installed themes, * = current
+```
+
+`preview` switches to a spare console, plays the splash for a few seconds (`preview NAME SECONDS`), then shows the passphrase prompt. Type anything and press Enter to return to your desktop; Ctrl+Alt+F1 also works. To get themes during the install, list them in `PLYMOUTH_EXTRA_THEMES` (and pick one with `PLYMOUTH_THEME`) in `post-install.sh`. Press Esc during boot to see the text log behind the splash.
 
 ## Day to day
 
